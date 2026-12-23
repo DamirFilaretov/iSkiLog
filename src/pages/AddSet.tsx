@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { Star } from "lucide-react"
 import { createSet } from "../data/setsWriteApi"
 import { updateSetInDb } from "../data/setsUpdateDeleteApi"
-import { createSeason, setActiveSeason } from "../data/seasonsApi"
-import { withTimeoutRetry } from "../data/withTimeoutRetry"
-import { captureHandledException } from "../lib/sentryHandled"
+import { ensureCalendarSeason } from "../data/seasonsApi"
+import { withTimeoutRetry, type AttemptFailure } from "../data/withTimeoutRetry"
+import { saveDiagnostics } from "../data/saveDiagnostics"
 
 import AddSetHeader from "../components/addSet/AddSetHeader"
 import EventTypeSelect from "../components/addSet/EventTypeSelect"
@@ -20,6 +20,16 @@ import type { EventKey, SkiSet, StructuredNotes, TrickType } from "../types/sets
 import { emptyNotes } from "../types/sets"
 import { useSetsStore } from "../store/setsStore"
 import { usePreferences } from "../lib/preferences"
+
+// Some older WebViews expose getRandomValues but lack randomUUID.
+function newRequestId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("")
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-")
+}
 
 function todayLocalIsoDate() {
   const now = new Date()
@@ -82,6 +92,11 @@ export default function AddSet() {
   const [otherName, setOtherName] = useState("")
   const [otherDuration, setOtherDuration] = useState<number | null>(15)
 
+  // One identity per open form, including manual retries after a lost reply.
+  const [requestId] = useState(newRequestId)
+  const previousDraft = useRef<string | null>(null)
+  const changedSinceAttempt = useRef(false)
+  const saving = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -239,6 +254,7 @@ export default function AddSet() {
     }
   }
 
+  const dateMissing = !date
   const dateIsInFuture = date > maxDate
 
   const buoysInvalid =
@@ -270,7 +286,7 @@ export default function AddSet() {
   })()
 
   const canSave =
-    !dateIsInFuture && !isSubmitting && !buoysInvalid && !buoysStepInvalid && !requiredMissing
+    !dateMissing && !dateIsInFuture && !isSubmitting && !buoysInvalid && !buoysStepInvalid && !requiredMissing
 
   function buildSetObject(id: string, seasonId: string | null): SkiSet {
     if (event === "slalom") {
@@ -352,43 +368,19 @@ export default function AddSet() {
     }
   }
 
-  async function ensureSeasonIdForDate(targetDate: string): Promise<string | null> {
+  async function ensureSeasonIdForDate(targetDate: string, onFailure: (failure: AttemptFailure) => void) {
     const year = Number(targetDate.slice(0, 4))
-    if (Number.isNaN(year)) return null
-
     const existing = getSeasonForYear(year)
-    if (existing) return existing.id
+    const current = year === new Date().getFullYear()
+    if (existing && (!current || existing.isActive)) return existing.id
 
-    const startDate = `${year}-01-01`
-    const endDate = `${year}-12-31`
-    const currentYear = new Date().getFullYear()
-
-    // Bounded by the same 8s watchdog as the set save itself, so a stalled
-    // connection here can't hang the Save button indefinitely. retries: 0
-    // because `seasons` has no unique constraint on (user_id, year) — an
-    // auto-retry after an ambiguous failure could create a duplicate season.
-    const created = await withTimeoutRetry(
-      signal =>
-        createSeason(
-          {
-            name: `${year} Season`,
-            startDate,
-            endDate,
-            isActive: year === currentYear
-          },
-          signal
-        ),
-      { retries: 0 }
+    const season = await withTimeoutRetry(
+      signal => ensureCalendarSeason(year, current, signal),
+      { retryGatewayErrors: true, onFailure }
     )
-
-    upsertSeason(created)
-
-    if (year === currentYear) {
-      setActiveSeasonId(created.id)
-      await withTimeoutRetry(signal => setActiveSeason(created.id, signal), { retries: 0 })
-    }
-
-    return created.id
+    upsertSeason(season)
+    if (current) setActiveSeasonId(season.id)
+    return season.id
   }
 
   async function handleSave() {
@@ -412,42 +404,46 @@ export default function AddSet() {
       return
     }
 
-    if (isSubmitting) return
-
+    if (saving.current || dateMissing) return
+    saving.current = true
     setIsSubmitting(true)
     setError(null)
+    const diagnostics = saveDiagnostics(requestId, isEditing)
+    const { onFailure } = diagnostics
 
     try {
-      const computedSeasonId = await ensureSeasonIdForDate(date)
-      const seasonId = computedSeasonId ?? editingSet?.seasonId ?? null
-
+      const seasonId = await ensureSeasonIdForDate(date, onFailure)
       if (isEditing && editingSet) {
+        diagnostics.start("update")
         const updated = buildSetObject(editingSet.id, seasonId)
-        await updateSetInDb({ set: updated, previousEvent: editingSet.event })
+        await updateSetInDb({ set: updated, previousEvent: editingSet.event, onFailure })
+        diagnostics.start("display")
         updateSet(updated)
         navigate(`/set/${updated.id}`, { replace: true })
         return
       }
 
+      diagnostics.start("create")
       const draft = buildSetObject("temp", seasonId)
-      const id = await createSet({ set: draft })
-      addSet({ ...draft, id })
-      navigate("/")
+      const snapshot = JSON.stringify(draft)
+      if (previousDraft.current !== null && previousDraft.current !== snapshot) {
+        changedSinceAttempt.current = true
+      }
+      previousDraft.current = snapshot
+      const saved = await createSet(draft, requestId, onFailure)
+      const set = { ...draft, id: saved.id }
+      // The first attempt may have committed before the skier edited the form.
+      // Apply those changes to that row instead of silently losing the edits.
+      if (saved.replayed && changedSinceAttempt.current) {
+        diagnostics.start("update")
+        await updateSetInDb({ set, previousEvent: saved.event, onFailure })
+      }
+      diagnostics.start("display")
+      addSet(set)
+      navigate("/", { replace: true })
     } catch (err) {
-      captureHandledException(err, {
-        area: "sets",
-        action: isEditing ? "update" : "create",
-        screen: "add_set",
-        identifiers: {
-          editing_set_id: editingSet?.id ?? null
-        },
-        extra: {
-          event,
-          date,
-          isEditing
-        }
-      })
-      setError("Failed to save set. Please try again.")
+      setError(diagnostics.report(err))
+      saving.current = false
       setIsSubmitting(false)
     }
   }
@@ -473,7 +469,7 @@ export default function AddSet() {
         }
       />
 
-      <div className="px-4 space-y-4 pb-28">
+      <fieldset disabled={isSubmitting} className="min-w-0 px-4 space-y-4 pb-28">
         <EventTypeSelect value={event} onChange={setEvent} />
 
         {event === "slalom" && (
@@ -534,17 +530,17 @@ export default function AddSet() {
           time={time}
           onTimeChange={setTime}
           maxDate={maxDate}
-          dateError={dateIsInFuture ? "Date cannot be in the future" : ""}
+          dateError={dateMissing ? "Choose a date" : dateIsInFuture ? "Date cannot be in the future" : ""}
           notes={notes}
           onNotesChange={setNotes}
         />
 
         {error && (
           <div className="rounded-2xl bg-white p-4 shadow-sm">
-            <p className="text-sm font-medium text-red-600">{error}</p>
+            <p role="alert" className="text-sm font-medium text-red-600">{error}</p>
           </div>
         )}
-      </div>
+      </fieldset>
 
       <SaveSetButton
         onSave={handleSave}

@@ -57,11 +57,7 @@ function writeSetsCache(userId: string, state: SetsState) {
 
 function setsReducer(state: SetsState, action: SetsAction): SetsState {
   switch (action.type) {
-    case "ADD_SET": {
-      // New sets should always appear as most recent.
-      return { ...state, sets: [action.payload, ...state.sets] }
-    }
-
+    case "ADD_SET":
     case "UPDATE_SET": {
       // Updated sets should become most recent.
       const withoutOld = state.sets.filter(s => s.id !== action.payload.id)
@@ -96,7 +92,11 @@ function setsReducer(state: SetsState, action: SetsAction): SetsState {
     }
 
     case "SET_ACTIVE_SEASON_ID": {
-      return { ...state, activeSeasonId: action.payload }
+      return {
+        ...state,
+        activeSeasonId: action.payload,
+        seasons: state.seasons.map(s => ({ ...s, isActive: s.id === action.payload }))
+      }
     }
 
     case "UPSERT_SEASON": {

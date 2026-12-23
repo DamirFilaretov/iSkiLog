@@ -76,18 +76,17 @@ async function requireUserId() {
   return userId
 }
 
-export async function fetchTasks(): Promise<TaskItem[]> {
-  const userId = await requireUserId()
-
+export async function fetchTasks(userId: string, signal: AbortSignal): Promise<TaskItem[]> {
   const { data, error } = await supabase
     .from("user_tasks")
     .select("id,title,due_date,is_done,completed_at,created_at,updated_at")
+    .eq("user_id", userId)
+    .abortSignal(signal)
 
   if (error) throw error
 
   const rows = (data ?? []) as TaskRow[]
   const tasks = rows.map(mapRowToTask)
-  writeCachedTasks(userId, tasks)
   return tasks
 }
 
