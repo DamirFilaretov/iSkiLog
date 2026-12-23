@@ -2,12 +2,16 @@
 import { supabase } from "../lib/supabaseClient"
 import type { EventKey, SkiSet } from "../types/sets"
 import { buildUpdateSetSubtypeRpcPayload } from "./setSubtypeRpcPayload"
-import { withTimeoutRetry } from "./withTimeoutRetry"
+import { withTimeoutRetry, type AttemptFailure } from "./withTimeoutRetry"
 
 /**
  * Update a set through a single transactional RPC in Supabase.
  */
-export async function updateSetInDb(args: { set: SkiSet; previousEvent: EventKey }): Promise<void> {
+export async function updateSetInDb(args: {
+  set: SkiSet
+  previousEvent: EventKey
+  onFailure?: (failure: AttemptFailure) => void
+}): Promise<void> {
   const { set, previousEvent } = args
   const payload = buildUpdateSetSubtypeRpcPayload(set, previousEvent)
 
@@ -15,10 +19,8 @@ export async function updateSetInDb(args: { set: SkiSet; previousEvent: EventKey
     const { error, status } = await supabase
       .rpc("update_set_with_subtype", payload)
       .abortSignal(signal)
-    // See setsWriteApi.ts: status lets isRetryableError distinguish a real
-    // server response from a request that never got one.
     if (error) throw Object.assign(error, { status })
-  })
+  }, { onFailure: args.onFailure })
 }
 
 /**

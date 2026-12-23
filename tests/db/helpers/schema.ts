@@ -9,11 +9,14 @@ function featureMigrationFiles(): string[] {
   return fs
     .readdirSync(MIGRATIONS_DIR)
     .filter(f => f.endsWith(".sql") && !f.endsWith("_baseline_from_production.sql"))
+    // Already applied by reset. This historical migration uses CREATE POLICY
+    // without a corresponding DROP and must run only once.
+    .filter(f => f !== "20260913193858_add_set_notes_rls_policies.sql")
     .sort()
 }
 
 /**
- * Re-applies the feature migrations (everything after the baseline) in order,
+ * Re-applies the repeatable feature migrations in order,
  * against the shared test database.
  *
  * This is deliberately NOT what `supabase db push` does — push runs each pending

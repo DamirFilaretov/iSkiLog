@@ -4,7 +4,8 @@ import * as Sentry from "@sentry/react"
 
 import { supabase } from "../lib/supabaseClient"
 import { fetchSets } from "../data/setsApi"
-import { fetchSeasons, createSeason, setActiveSeason, updateSeasonDates } from "../data/seasonsApi"
+import { fetchSeasons, ensureCalendarSeason, updateSeasonDates } from "../data/seasonsApi"
+import { withTimeoutRetry } from "../data/withTimeoutRetry"
 import { useSetsStore } from "../store/setsStore"
 import type { Season } from "../types/sets"
 import { clearAppLocalCaches } from "../lib/localCache"
@@ -252,19 +253,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const currentSeason =
-          normalized.find(s => yearFromIsoDate(s.startDate) === currentYear) ??
-          (await createSeason({
-            name: `${currentYear} Season`,
-            ...buildYearSeasonDates(currentYear),
-            isActive: true
-          }))
-
+        const currentSeason = await withTimeoutRetry(
+          signal => ensureCalendarSeason(currentYear, true, signal),
+          { retryGatewayErrors: true }
+        )
         if (!normalized.some(s => s.id === currentSeason.id)) {
           normalized.unshift(currentSeason)
         }
-
-        await setActiveSeason(currentSeason.id)
 
         const finalSeasons = normalized.map(s => {
           return { ...s, isActive: s.id === currentSeason.id }

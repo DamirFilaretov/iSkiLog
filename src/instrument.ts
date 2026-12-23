@@ -24,7 +24,7 @@ if (supabaseUrl) {
 SentryCapacitor.init(
   {
     dsn,
-    enabled: Boolean(dsn),
+    enabled: import.meta.env.MODE !== "test" && Boolean(dsn),
     environment: import.meta.env.MODE,
     release: import.meta.env.VITE_APP_VERSION as string | undefined,
     sendDefaultPii: true,

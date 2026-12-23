@@ -15,5 +15,9 @@ cd "$CI_PRIMARY_REPOSITORY_PATH"
 echo "Working dir: $(pwd)"
 
 npm install
+if [ -z "${VITE_SENTRY_DSN:-}" ]; then
+    echo "warning: VITE_SENTRY_DSN is unset. Verify error reporting before release."
+fi
+export VITE_APP_VERSION="${VITE_APP_VERSION:-$(git rev-parse HEAD)}"
 npm run build
 npx cap copy ios

@@ -41,6 +41,11 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] }
     },
     {
+      name: "save-webkit",
+      testMatch: /save-reliability\.spec\.ts/,
+      use: { ...devices["iPhone 13"], browserName: "webkit" }
+    },
+    {
       // The Groups leaderboard row layout is driven by a 360px constraint and
       // browser zoom is disabled app-wide — so the Groups spec runs only here.
       name: "mobile",

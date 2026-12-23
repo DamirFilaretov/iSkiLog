@@ -112,6 +112,7 @@ export default function TasksBlock() {
 
   useEffect(() => {
     let active = true
+    const controller = new AbortController()
 
     async function load() {
       setLoadError(null)
@@ -134,7 +135,7 @@ export default function TasksBlock() {
       }
 
       try {
-        const nextTasks = await fetchTasks()
+        const nextTasks = await fetchTasks(userId, controller.signal)
         if (!active) return
 
         let resolvedTasks = nextTasks
@@ -154,7 +155,7 @@ export default function TasksBlock() {
             })
             createdDefaults.push(created)
           }
-          const seededTasks = await fetchTasks()
+          const seededTasks = await fetchTasks(userId, controller.signal)
           if (!active) return
           resolvedTasks = seededTasks.length > 0 ? seededTasks : createdDefaults
           markSeededDefaults(userId)
@@ -204,6 +205,7 @@ export default function TasksBlock() {
 
         setTasks(prev => mergeFetchedTasksWithLocal(resolvedTasks, prev))
       } catch (err) {
+        if (controller.signal.aborted) return
         captureHandledException(err, {
           area: "tasks",
           action: "load",
@@ -224,6 +226,7 @@ export default function TasksBlock() {
 
     return () => {
       active = false
+      controller.abort()
     }
   }, [user])
 

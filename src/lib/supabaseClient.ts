@@ -17,11 +17,21 @@ if (!supabaseUrl || !supabaseAnonKey) {
   )
 }
 
-/**
- * Single shared Supabase client for the whole app.
- * detectSessionInUrl must be true so OAuth redirects get captured.
- */
+// Supabase waits for the session before calling fetch. Track that boundary
+// without logging headers, URLs or bodies, or retaining completed requests.
+const dispatched = new WeakSet<AbortSignal>()
+
+export function wasDispatched(signal: AbortSignal) {
+  return dispatched.has(signal)
+}
+
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+  global: {
+    fetch(input, init) {
+      if (init?.signal && !init.signal.aborted) dispatched.add(init.signal)
+      return fetch(input, init)
+    }
+  },
   auth: {
     persistSession: true,
     autoRefreshToken: true,

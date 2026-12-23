@@ -6,12 +6,13 @@ import { sentryVitePlugin } from "@sentry/vite-plugin"
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "")
   const hasSentryUploadConfig = Boolean(
+    mode !== "test" && env.SENTRY_UPLOAD_SOURCEMAPS !== "false" &&
     env.SENTRY_AUTH_TOKEN && env.SENTRY_ORG && env.SENTRY_PROJECT
   )
 
   return {
     build: {
-      sourcemap: "hidden"
+      sourcemap: hasSentryUploadConfig ? "hidden" : false
     },
     plugins: [
       react(),
